@@ -13,7 +13,7 @@ Running multiple coding agents side-by-side usually means either:
 - Copy-pasting giant `.md` handoff files between terminals and burning your context window.
 
 **`tri-agent-bridge` solves both:**
-- **Subscription-Only (Zero BYOK):** Automatically strips `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `OPENAI_API_KEY` from every subprocess call so every CLI strictly uses its logged-in subscription session.
+- **Subscription-Only (Zero BYOK):** Automatically strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `OPENAI_API_KEY` from every subprocess call so every CLI strictly uses its logged-in subscription session.
 - **Verified Provider Receipts:** Uses `--output-format json` and prepends a `[VERIFIED ...]` receipt line parsed straight from the official CLI output (`modelUsage`, token counts, duration, full `session_id`, and `req` ID). No guessing which model actually replied.
   ```text
   [VERIFIED claude.exe | model=claude-opus-5-5 | tokens=14in/8286out (cache=426848r/98724w) | 99.3s | session=4934d61b-... | req=1f4b2ccc]
@@ -22,7 +22,9 @@ Running multiple coding agents side-by-side usually means either:
 - **Spontaneous `"Hey Opus"` / `"Hey Grok"` Continuous Reviews:** Reuses the full `session_id` across turns so follow-up questions feel like a real multi-agent back-and-forth review. Drop in the bundled [`rules/tri_agent_routing.md`](rules/tri_agent_routing.md) to trigger it automatically in Antigravity.
 - **Anti-Loop & Safety Guards:**
   - `TRI_AGENT_DEPTH=1` prevents infinite agent ping-pong loops.
-  - Read-only (`plan` mode) by default (`allow_edits: false`).
+  - Read-only (`plan` mode) by default (`allow_edits: false`). Setting `allow_edits: true` lets the consulted agent modify files inside `cwd`.
+  - Session memory persists locally via the CLI's own session store so follow-up `--resume` calls work cleanly across turns.
+  - Default timeout is `150s` (with `max_turns=8` for Grok) to stay safely under typical 3-minute MCP client deadlines; raise server and client timeouts together for deeper reviews.
   - 12,000-character output cap keeps caller context windows lean.
 - **Zero Dependencies & Cross-Platform:** Pure Python 3.10+ stdlib (`pip install` not required). Auto-discovers `claude`, `grok`, and `agy` via `PATH`, standard user install directories, or env overrides.
 
@@ -64,7 +66,7 @@ Clone this repo (e.g. `~/tri-agent-bridge` or `C:\Tools\tri_agent_mcp`) and regi
   }
 }
 ```
-*(On Windows, use `"python"` or full path to `python.exe` and escaped backslashes.)*
+*(On Windows, use `"python"` or the full path to `python.exe` with escaped backslashes instead of `"python3"` so you don't hit the Microsoft Store stub.)*
 
 Optional spontaneous routing rule: copy [`rules/tri_agent_routing.md`](rules/tri_agent_routing.md) into `~/.gemini/config/rules/tri_agent_routing.md` so typing or speaking `"Hey Opus, ..."` or `"Hey Grok, ..."` automatically dispatches to the right agent with full `session_id` memory.
 

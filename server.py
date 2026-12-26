@@ -18,8 +18,9 @@ import sys
 from typing import Any
 
 SERVER_NAME = "tri-agent-bridge"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.2.1"
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18"}
 
 DEFAULT_CLAUDE_MODEL = os.environ.get("TRI_AGENT_CLAUDE_MODEL", "claude-opus-5-5").strip()
 DEFAULT_GROK_MODEL = os.environ.get("TRI_AGENT_GROK_MODEL", "grok-4.7").strip()
@@ -87,6 +88,11 @@ def _get_agy_bin() -> str | None:
 
 STRIPPED_API_KEY_VARS = {
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
     "XAI_API_KEY",
     "GROK_API_KEY",
     "GEMINI_API_KEY",
@@ -94,9 +100,16 @@ STRIPPED_API_KEY_VARS = {
     "OPENAI_API_KEY",
 }
 
-DEFAULT_TIMEOUT_SEC = 180
+DEFAULT_TIMEOUT_SEC = 150
 MAX_TIMEOUT_SEC = 300
 MAX_OUTPUT_CHARS = 12000
+
+
+def _parse_int(raw: Any, default: int) -> int:
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
 
 
 def _resolve_bin(found: str | None, env_var: str, fallback_name: str) -> str:
@@ -114,14 +127,14 @@ def _subscription_env() -> dict[str, str]:
         for k, v in os.environ.items()
         if k.upper() not in STRIPPED_API_KEY_VARS
     }
-    depth = int(env.get("TRI_AGENT_DEPTH", "0") or "0")
+    depth = _parse_int(env.get("TRI_AGENT_DEPTH"), 0)
     env["TRI_AGENT_DEPTH"] = str(depth + 1)
     env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 
 def _check_depth_guard() -> str | None:
-    depth = int(os.environ.get("TRI_AGENT_DEPTH", "0") or "0")
+    depth = _parse_int(os.environ.get("TRI_AGENT_DEPTH"), 0)
     if depth >= 1:
         return (
             "Blocked recursive tri-agent bridge call (TRI_AGENT_DEPTH="
@@ -329,8 +342,6 @@ def handle_ask_claude(args: dict[str, Any]) -> dict[str, Any]:
     ]
     if session_id:
         cmd.extend(["--resume", session_id])
-    else:
-        cmd.append("--no-session-persistence")
     if model:
         cmd.extend(["--model", model])
 
@@ -358,7 +369,7 @@ def handle_ask_grok(args: dict[str, Any]) -> dict[str, Any]:
     concise = bool(args.get("concise", True))
     model = str(args.get("model", "")).strip() or DEFAULT_GROK_MODEL
     session_id = str(args.get("session_id", "")).strip()
-    max_turns = args.get("max_turns", 4)
+    max_turns = args.get("max_turns", 8)
     timeout_sec = _clamp_timeout(args.get("timeout_seconds"))
 
     exe = _resolve_bin(_get_grok_bin(), "TRI_AGENT_GROK_BIN", "grok")
@@ -373,7 +384,7 @@ def handle_ask_grok(args: dict[str, Any]) -> dict[str, Any]:
         "--permission-mode",
         "acceptEdits" if allow_edits else "plan",
         "--max-turns",
-        str(max(1, min(15, int(max_turns)))),
+        str(max(1, min(15, _parse_int(max_turns, 8)))),
     ]
     if cwd and os.path.isdir(cwd):
         cmd.extend(["--cwd", cwd])
@@ -468,8 +479,8 @@ COMMON_PROPERTIES: dict[str, Any] = {
     },
     "timeout_seconds": {
         "type": "integer",
-        "description": "Optional timeout in seconds (15..300, default 180).",
-        "default": 180,
+        "description": "Optional timeout in seconds (15..300, default 150).",
+        "default": 150,
     },
 }
 
@@ -508,8 +519,8 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "max_turns": {
                     "type": "integer",
-                    "description": "Max turns for Grok (1..15, default 4).",
-                    "default": 4,
+                    "description": "Max turns for Grok (1..15, default 8).",
+                    "default": 8,
                 },
             },
             "required": ["prompt"],
@@ -611,12 +622,13 @@ def main() -> None:
             continue
 
         if method == "initialize":
-            client_proto = params.get("protocolVersion") or PROTOCOL_VERSION
+            client_proto = str(params.get("protocolVersion") or "")
+            negotiated = client_proto if client_proto in SUPPORTED_PROTOCOLS else PROTOCOL_VERSION
             resp = {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": client_proto,
+                    "protocolVersion": negotiated,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 },
@@ -627,7 +639,7 @@ def main() -> None:
             resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
         elif method == "tools/call":
             name = params.get("name")
-            tool_args = params.get("arguments") or {}
+            tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             handler = TOOL_HANDLERS.get(name)
             if handler is None:
                 resp = {
@@ -636,7 +648,13 @@ def main() -> None:
                     "error": {"code": -32601, "message": f"Unknown tool: {name}"},
                 }
             else:
-                result = handler(tool_args)
+                try:
+                    result = handler(tool_args)
+                except Exception as exc:
+                    result = {
+                        "isError": True,
+                        "content": [{"type": "text", "text": f"{name} failed: {exc}"}],
+                    }
                 resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
         else:
             resp = {
